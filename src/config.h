@@ -8,6 +8,6 @@
 #define FIVEM_INSTALL_DIR "C:\\Program Files\\FiveM"
 
 // Link tai FiveM client (neu chua cai)
-#define FIVEM_DOWNLOAD_URL "https://fivem.net/"
+#define FIVEM_DOWNLOAD_URL "https://content.cfx.re/mirrors/client_download/FiveM.exe"
 
 #endif // CONFIG_H

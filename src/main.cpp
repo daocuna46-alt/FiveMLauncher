@@ -108,33 +108,29 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 
     std::wstring exe = findFiveM();
 
-    // Neu chua co FiveM -> tu dong tai + cai dat (khong hoi)
+    // Neu chua co FiveM -> tu dong tai + cai dat (khong hoi, khong hop thoai)
     if (exe.empty()) {
         wchar_t tmp[MAX_PATH];
         GetTempPathW(MAX_PATH, tmp);
         std::wstring installer = std::wstring(tmp) + L"FiveM_installer.exe";
 
         if (!downloadFiveM(installer)) {
-            // fallback: mo trang tai
+            // fallback: mo trang tai (khong hop thoai)
             ShellExecuteW(nullptr, L"open", toWide(FIVEM_DOWNLOAD_URL).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            MessageBoxW(nullptr, L"Tai FiveM that bai. Da mo trang tai FiveM.", L"FiveM Launcher", MB_OK | MB_ICONERROR);
             return 2;
         }
 
         if (!installFiveM(installer)) {
-            MessageBoxW(nullptr, L"Cai dat FiveM that bai.", L"FiveM Launcher", MB_OK | MB_ICONERROR);
             return 3;
         }
 
         exe = findFiveM();
         if (exe.empty()) {
-            MessageBoxW(nullptr, L"Cai dat xong nhung khong tim thay FiveM.exe. Chay lai launcher.", L"FiveM Launcher", MB_OK | MB_ICONWARNING);
             return 4;
         }
     }
 
     if (!launchFiveM(exe, server)) {
-        MessageBoxW(nullptr, L"Khong the khoi dong FiveM.", L"FiveM Launcher", MB_OK | MB_ICONERROR);
         return 5;
     }
     return 0;
