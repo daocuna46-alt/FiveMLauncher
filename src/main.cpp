@@ -3,6 +3,7 @@
 #include <tlhelp32.h>
 #include <string.h>
 #include <wctype.h>
+#include <stdio.h>
 #include <string>
 #include <vector>
 #include "config.h"
@@ -65,6 +66,31 @@ static std::wstring knownFolder(int csidl) {
     wchar_t buf[MAX_PATH];
     if (SUCCEEDED(SHGetFolderPathW(nullptr, csidl, nullptr, 0, buf))) return buf;
     return L"";
+}
+
+// Log de debug: %LOCALAPPDATA%\FiveMLauncher\launcher.log
+static void logLine(const std::string& msg) {
+    std::wstring dir = knownFolder(CSIDL_LOCAL_APPDATA);
+    if (dir.empty()) return;
+    dir += L"\\FiveMLauncher";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring path = dir + L"\\launcher.log";
+    if (fileSize(path) > 512 * 1024) DeleteFileW(path.c_str());
+
+    HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char head[64];
+    int n = sprintf_s(head, sizeof(head), "[%04d-%02d-%02d %02d:%02d:%02d] ",
+                      st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    DWORD written = 0;
+    if (n > 0) WriteFile(h, head, (DWORD)n, &written, nullptr);
+    WriteFile(h, msg.data(), (DWORD)msg.size(), &written, nullptr);
+    WriteFile(h, "\r\n", 2, &written, nullptr);
+    CloseHandle(h);
 }
 
 static std::wstring normalizePath(std::wstring p) {
@@ -498,6 +524,93 @@ static void startSteamIfNeeded() {
     Sleep(2000);
 }
 
+static bool steamLoggedIn() {
+    HKEY h;
+    DWORD v = 0, sz = sizeof(v), type = 0;
+    bool in = false;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", 0, KEY_READ, &h) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(h, L"ActiveUser", nullptr, &type, (LPBYTE)&v, &sz) == ERROR_SUCCESS && type == REG_DWORD) {
+            in = v != 0;
+        }
+        RegCloseKey(h);
+    }
+    return in;
+}
+
+static void startEpicIfNeeded() {
+    if (isProcessRunning(L"EpicGamesLauncher.exe")) return;
+
+    const wchar_t* paths[] = {
+        L"C:\\Program Files (x86)\\Epic Games\\Launcher\\Portal\\Binaries\\Win32\\EpicGamesLauncher.exe",
+        L"C:\\Program Files\\Epic Games\\Launcher\\Portal\\Binaries\\Win32\\EpicGamesLauncher.exe"
+    };
+    std::wstring exe;
+    for (auto p : paths) {
+        if (fileExists(p)) { exe = p; break; }
+    }
+    if (exe.empty()) return;
+
+    SHELLEXECUTEINFOW sei;
+    ZeroMemory(&sei, sizeof(sei));
+    sei.cbSize = sizeof(sei);
+    sei.lpVerb = L"open";
+    sei.lpFile = exe.c_str();
+    sei.lpParameters = L"-silent";
+    sei.nShow = SW_SHOWNORMAL;
+    ShellExecuteExW(&sei);
+
+    for (int i = 0; i < 20; ++i) {
+        Sleep(500);
+        if (isProcessRunning(L"EpicGamesLauncher.exe")) break;
+    }
+}
+
+static const char* platformName(GamePlatform p) {
+    switch (p) {
+        case GAME_STEAM: return "steam";
+        case GAME_EPIC: return "epic";
+        case GAME_ROCKSTAR: return "rockstar";
+        default: return "unknown";
+    }
+}
+
+// Copy log khoi dong cua FiveM ra de doc loi dang nhap
+static void captureFiveMLog() {
+    std::wstring logs = knownFolder(CSIDL_LOCAL_APPDATA);
+    if (logs.empty()) return;
+    logs += L"\\FiveM\\FiveM.app\\logs";
+
+    WIN32_FIND_DATAW fd;
+    HANDLE hFind = FindFirstFileW((logs + L"\\CitizenFX_log_*.log").c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        logLine("fivem log: not found");
+        return;
+    }
+
+    std::wstring newest;
+    ULARGE_INTEGER best;
+    best.QuadPart = 0;
+    do {
+        ULARGE_INTEGER t;
+        t.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+        t.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+        if (t.QuadPart > best.QuadPart) {
+            best = t;
+            newest = fd.cFileName;
+        }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+    if (newest.empty()) return;
+
+    std::wstring src = logs + L"\\" + newest;
+    std::wstring dstDir = knownFolder(CSIDL_LOCAL_APPDATA) + L"\\FiveMLauncher";
+    CreateDirectoryW(dstDir.c_str(), nullptr);
+    std::wstring dst = dstDir + L"\\fivem_last.log";
+    if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+        logLine("fivem log copied: " + toNarrow(src));
+    }
+}
+
 static bool launchFiveM(const std::wstring& exe, const std::string& server) {
     std::wstring dir = dirName(exe);
     std::wstring params = L"+connect " + toWide(server);
@@ -524,24 +637,49 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (argc > 1 && argv) server = toNarrow(argv[1]);
     if (argv) LocalFree(argv);
 
+    logLine("=== launcher start ===");
+    logLine("server=" + server);
+    logLine(std::string("rockstar_running_at_start=") + (isProcessRunning(L"Launcher.exe") ? "yes" : "no"));
+
     // Don dep installer Rockstar cua lan chay truoc (neu con cua so trang)
     killStrayInstallers();
 
     GameInstall game = findGtaV();
+    logLine(std::string("game platform=") + platformName(game.platform) + " dir=" + toNarrow(game.dir) +
+            " exists=" + ((!game.dir.empty() && fileExists(game.dir + L"\\GTA5.exe")) ? "yes" : "no"));
 
     if (game.platform == GAME_STEAM) {
+        logLine(std::string("steam_running=") + (isProcessRunning(L"steam.exe") ? "yes" : "no") +
+                " steam_logged_in=" + (steamLoggedIn() ? "yes" : "no"));
         startSteamIfNeeded();
         configureFiveMGamePath(game.dir);
+        logLine("fivem_ivpath=" + toNarrow(readFiveMGamePath()));
+    } else if (game.platform == GAME_EPIC) {
+        startEpicIfNeeded();
     }
 
     // Rockstar chi cai silent neu thieu; KHONG chay, KHONG kill -> khong mat session
     if (findRockstar().empty()) {
+        logLine("rockstar missing -> silent install");
         ensureRockstar();
+        logLine(std::string("rockstar installed=") + (!findRockstar().empty() ? "yes" : "no"));
+    } else {
+        logLine("rockstar installed");
     }
 
     std::wstring exe = findFiveM();
+    logLine("fivem=" + toNarrow(exe));
     if (!exe.empty()) {
-        if (launchFiveM(exe, server)) return 0;
+        bool ok = launchFiveM(exe, server);
+        logLine(std::string("launch_fivem=") + (ok ? "ok" : "failed"));
+        if (ok) {
+            // Cho FiveM khoi dong roi chup log cua no + trang thai Rockstar
+            Sleep(15000);
+            logLine(std::string("after_15s rockstar_running=") + (isProcessRunning(L"Launcher.exe") ? "yes" : "no") +
+                    " fivem_running=" + (isProcessRunning(L"FiveM.exe") ? "yes" : "no"));
+            captureFiveMLog();
+            return 0;
+        }
         return 3;
     }
 
@@ -550,10 +688,17 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     GetTempPathW(MAX_PATH, tmp);
     std::wstring installer = std::wstring(tmp) + L"FiveM_installer.exe";
     if (fileSize(installer) < 1024 * 1024) {
-        if (!downloadFile(toWide(FIVEM_DOWNLOAD_URL), installer)) return 2;
+        if (!downloadFile(toWide(FIVEM_DOWNLOAD_URL), installer)) {
+            logLine("fivem installer download failed");
+            return 2;
+        }
     }
-    if (!fileExists(installer)) return 2;
+    if (!fileExists(installer)) {
+        logLine("fivem installer missing");
+        return 2;
+    }
 
+    logLine("running fivem bootstrapper");
     std::wstring params = L"+connect " + toWide(server);
     ShellExecuteW(nullptr, L"open", installer.c_str(), params.c_str(), nullptr, SW_SHOWNORMAL);
     return 0;
