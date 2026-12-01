@@ -31,11 +31,8 @@ static bool fileExists(const std::wstring& p) {
 
 static std::wstring findFiveM() {
     std::vector<std::wstring> candidates;
-    const std::vector<std::wstring> paths = {
-        L"C:\\Program Files\\FiveM\\FiveM.exe",
-        L"C:\\Program Files (x86)\\FiveM\\FiveM.exe",
-    };
-    for (auto& p : paths) candidates.push_back(p);
+    candidates.push_back(L"C:\\Program Files\\FiveM\\FiveM.exe");
+    candidates.push_back(L"C:\\Program Files (x86)\\FiveM\\FiveM.exe");
 
     wchar_t appdata[MAX_PATH];
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, appdata))) {
@@ -62,8 +59,6 @@ static void openUrl(const std::wstring& url) {
 }
 
 static bool launchFiveM(const std::wstring& exe, const std::string& server) {
-    // Chay FiveM.exe truc tiep -> bypass Rockstar launcher/Social Club
-    // FiveM da patch GTA5 de khong can dang nhap Rockstar
     std::wstring dir = exe.substr(0, exe.find_last_of(L"\\"));
     std::wstring params = L"+connect " + toWide(server);
 
@@ -86,9 +81,13 @@ static bool launchFiveM(const std::wstring& exe, const std::string& server) {
     return true;
 }
 
-int wmain(int argc, wchar_t* argv[]) {
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
+    // parse command line for optional server override
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     std::string server = SERVER_ADDRESS;
-    if (argc > 1) server = toNarrow(argv[1]);
+    if (argc > 1 && argv) server = toNarrow(argv[1]);
+    if (argv) LocalFree(argv);
 
     std::wstring exe = findFiveM();
     if (exe.empty()) {
