@@ -55,13 +55,34 @@ static std::wstring findFiveM() {
     return L"";
 }
 
-static bool downloadFiveM(const std::wstring& dest) {
-    HRESULT hr = URLDownloadToFileW(nullptr, toWide(FIVEM_DOWNLOAD_URL).c_str(), dest.c_str(), 0, nullptr);
+static std::wstring findRockstar() {
+    std::vector<std::wstring> candidates = {
+        L"C:\\Program Files\\Rockstar Games\\Launcher\\launcher.exe",
+        L"C:\\Program Files (x86)\\Rockstar Games\\Launcher\\launcher.exe",
+    };
+    for (auto& c : candidates) {
+        if (fileExists(c)) return c;
+    }
+    // search registry
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Rockstar Games\\Launcher", 0, KEY_READ, &hKey) == ERROR_SUCCESS ||
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Rockstar Games\\Launcher", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        wchar_t buf[MAX_PATH]; DWORD sz = sizeof(buf);
+        if (RegQueryValueExW(hKey, L"InstallFolder", nullptr, nullptr, (LPBYTE)buf, &sz) == ERROR_SUCCESS) {
+            std::wstring p = std::wstring(buf) + L"\\launcher.exe";
+            if (fileExists(p)) { RegCloseKey(hKey); return p; }
+        }
+        RegCloseKey(hKey);
+    }
+    return L"";
+}
+
+static bool downloadFile(const std::wstring& url, const std::wstring& dest) {
+    HRESULT hr = URLDownloadToFileW(nullptr, url.c_str(), dest.c_str(), 0, nullptr);
     return SUCCEEDED(hr) && fileExists(dest);
 }
 
-static bool installFiveM(const std::wstring& installer) {
-    std::wstring params = L"/S /DIR=\"C:\\Program Files\\FiveM\"";
+static bool installSilent(const std::wstring& installer, const std::wstring& params) {
     SHELLEXECUTEINFOW sei = { sizeof(sei) };
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
     sei.lpVerb = L"open";
@@ -74,6 +95,35 @@ static bool installFiveM(const std::wstring& installer) {
         CloseHandle(sei.hProcess);
     }
     return true;
+}
+
+static bool ensureRockstar() {
+    if (!findRockstar().empty()) return true;
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring installer = std::wstring(tmp) + L"RockstarLauncher_installer.exe";
+    if (!downloadFile(toWide(ROCKSTAR_DOWNLOAD_URL), installer)) return false;
+    // Rockstar installer supports /S or /silent
+    if (!installSilent(installer, L"/S")) {
+        // try interactive fallback (silent failed) -> run normal
+        ShellExecuteW(nullptr, L"open", installer.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        // wait a bit then check
+        Sleep(5000);
+    }
+    return !findRockstar().empty();
+}
+
+static bool ensureFiveM() {
+    if (!findFiveM().empty()) return true;
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring installer = std::wstring(tmp) + L"FiveM_installer.exe";
+    if (!downloadFile(toWide(FIVEM_DOWNLOAD_URL), installer)) return false;
+    if (!installSilent(installer, L"/S /DIR=\"C:\\Program Files\\FiveM\"")) {
+        ShellExecuteW(nullptr, L"open", installer.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        Sleep(5000);
+    }
+    return !findFiveM().empty();
 }
 
 static bool launchFiveM(const std::wstring& exe, const std::string& server) {
@@ -106,32 +156,19 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (argc > 1 && argv) server = toNarrow(argv[1]);
     if (argv) LocalFree(argv);
 
-    std::wstring exe = findFiveM();
+    // Dam bao Rockstar launcher co san (FiveM can no de chay GTA5)
+    ensureRockstar();
 
-    // Neu chua co FiveM -> tu dong tai + cai dat (khong hoi, khong hop thoai)
-    if (exe.empty()) {
-        wchar_t tmp[MAX_PATH];
-        GetTempPathW(MAX_PATH, tmp);
-        std::wstring installer = std::wstring(tmp) + L"FiveM_installer.exe";
-
-        if (!downloadFiveM(installer)) {
-            // fallback: mo trang tai (khong hop thoai)
-            ShellExecuteW(nullptr, L"open", toWide(FIVEM_DOWNLOAD_URL).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            return 2;
-        }
-
-        if (!installFiveM(installer)) {
-            return 3;
-        }
-
-        exe = findFiveM();
-        if (exe.empty()) {
-            return 4;
-        }
+    // Dam bao FiveM co san
+    if (findFiveM().empty()) {
+        ensureFiveM();
     }
 
+    std::wstring exe = findFiveM();
+    if (exe.empty()) return 2;
+
     if (!launchFiveM(exe, server)) {
-        return 5;
+        return 3;
     }
     return 0;
 }
