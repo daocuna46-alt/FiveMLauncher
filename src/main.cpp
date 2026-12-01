@@ -424,6 +424,21 @@ static GamePlatform classifyGameDir(const std::wstring& dir) {
 
 static GameInstall findGtaV() {
     GameInstall g;
+    std::wstring dir;
+
+    // Uu tien ban Steam/Epic that su co tren may, ke ca khi CitizenFX.ini cu dang tro Rockstar
+    if (findGtaVSteam(dir)) {
+        g.platform = GAME_STEAM;
+        g.dir = dir;
+        g.exe = dir + L"\\GTA5.exe";
+        return g;
+    }
+    if (findGtaVEpic(dir)) {
+        g.platform = GAME_EPIC;
+        g.dir = dir;
+        g.exe = dir + L"\\GTA5.exe";
+        return g;
+    }
 
     std::wstring cfg = readFiveMGamePath();
     if (!cfg.empty() && fileExists(cfg + L"\\GTA5.exe")) {
@@ -433,18 +448,11 @@ static GameInstall findGtaV() {
         return g;
     }
 
-    std::wstring dir;
-    if (findGtaVSteam(dir)) {
-        g.platform = GAME_STEAM;
-    } else if (findGtaVEpic(dir)) {
-        g.platform = GAME_EPIC;
-    } else if (findGtaVRockstar(dir)) {
+    if (findGtaVRockstar(dir)) {
         g.platform = GAME_ROCKSTAR;
-    } else {
-        return g;
+        g.dir = dir;
+        g.exe = dir + L"\\GTA5.exe";
     }
-    g.dir = dir;
-    g.exe = dir + L"\\GTA5.exe";
     return g;
 }
 
