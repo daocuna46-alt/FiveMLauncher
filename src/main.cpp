@@ -30,6 +30,27 @@ static bool fileExists(const std::wstring& p) {
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+static std::wstring findRockstar() {
+    std::vector<std::wstring> candidates = {
+        L"C:\\Program Files\\Rockstar Games\\Launcher\\launcher.exe",
+        L"C:\\Program Files (x86)\\Rockstar Games\\Launcher\\launcher.exe",
+    };
+    for (auto& c : candidates) {
+        if (fileExists(c)) return c;
+    }
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Rockstar Games\\Launcher", 0, KEY_READ, &hKey) == ERROR_SUCCESS ||
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Rockstar Games\\Launcher", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        wchar_t buf[MAX_PATH]; DWORD sz = sizeof(buf);
+        if (RegQueryValueExW(hKey, L"InstallFolder", nullptr, nullptr, (LPBYTE)buf, &sz) == ERROR_SUCCESS) {
+            std::wstring p = std::wstring(buf) + L"\\launcher.exe";
+            if (fileExists(p)) { RegCloseKey(hKey); return p; }
+        }
+        RegCloseKey(hKey);
+    }
+    return L"";
+}
+
 static std::wstring findFiveM() {
     std::vector<std::wstring> candidates;
     candidates.push_back(L"C:\\Program Files\\FiveM\\FiveM.exe");
@@ -75,6 +96,36 @@ static bool installSilent(const std::wstring& installer, const std::wstring& par
     return true;
 }
 
+static bool ensureRockstar() {
+    if (!findRockstar().empty()) return true;
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring installer = std::wstring(tmp) + L"RockstarLauncher_installer.exe";
+    if (!downloadFile(toWide(ROCKSTAR_DOWNLOAD_URL), installer)) return false;
+    if (!installSilent(installer, L"/S")) {
+        ShellExecuteW(nullptr, L"open", installer.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        Sleep(8000);
+    }
+    return !findRockstar().empty();
+}
+
+static void runRockstarOnce() {
+    std::wstring rs = findRockstar();
+    if (rs.empty()) return;
+    std::wstring dir = rs.substr(0, rs.find_last_of(L"\\"));
+    SHELLEXECUTEINFOW sei = { sizeof(sei) };
+    sei.lpVerb = L"open";
+    sei.lpFile = rs.c_str();
+    sei.lpParameters = L"";
+    sei.nShow = SW_SHOWNORMAL;
+    if (ShellExecuteExW(&sei) && sei.hProcess) {
+        // cho rockstar khoi dong roi tat
+        Sleep(8000);
+        TerminateProcess(sei.hProcess, 0);
+        CloseHandle(sei.hProcess);
+    }
+}
+
 static bool ensureFiveM() {
     if (!findFiveM().empty()) return true;
     wchar_t tmp[MAX_PATH];
@@ -83,7 +134,7 @@ static bool ensureFiveM() {
     if (!downloadFile(toWide(FIVEM_DOWNLOAD_URL), installer)) return false;
     if (!installSilent(installer, L"/S /DIR=\"C:\\Program Files\\FiveM\"")) {
         ShellExecuteW(nullptr, L"open", installer.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        Sleep(5000);
+        Sleep(8000);
     }
     return !findFiveM().empty();
 }
@@ -118,6 +169,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (argc > 1 && argv) server = toNarrow(argv[1]);
     if (argv) LocalFree(argv);
 
+    // 1. Dam bao Rockstar co san (tai neu chua co)
+    ensureRockstar();
+
+    // 2. Chay Rockstar 1 lan roi tat (de setup)
+    runRockstarOnce();
+
+    // 3. Dam bao FiveM co san
     if (findFiveM().empty()) {
         ensureFiveM();
     }
@@ -125,6 +183,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     std::wstring exe = findFiveM();
     if (exe.empty()) return 2;
 
+    // 4. Launch FiveM +connect (bypass Rockstar login)
     if (!launchFiveM(exe, server)) {
         return 3;
     }
