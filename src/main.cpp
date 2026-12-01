@@ -462,7 +462,8 @@ static void configureFiveMGamePath(const std::wstring& gameDir) {
     std::wstring ini = fiveMIniPath();
     if (ini.empty()) return;
     std::wstring appDir = dirName(ini);
-    if (!fileExists(appDir + L"\\FiveM.exe")) return;
+    DWORD attr = GetFileAttributesW(appDir.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return;
 
     wchar_t cur[2048];
     GetPrivateProfileStringW(L"Game", L"IVPath", L"", cur, 2048, ini.c_str());
