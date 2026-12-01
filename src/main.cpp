@@ -55,28 +55,6 @@ static std::wstring findFiveM() {
     return L"";
 }
 
-static std::wstring findRockstar() {
-    std::vector<std::wstring> candidates = {
-        L"C:\\Program Files\\Rockstar Games\\Launcher\\launcher.exe",
-        L"C:\\Program Files (x86)\\Rockstar Games\\Launcher\\launcher.exe",
-    };
-    for (auto& c : candidates) {
-        if (fileExists(c)) return c;
-    }
-    // search registry
-    HKEY hKey;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Rockstar Games\\Launcher", 0, KEY_READ, &hKey) == ERROR_SUCCESS ||
-        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Rockstar Games\\Launcher", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-        wchar_t buf[MAX_PATH]; DWORD sz = sizeof(buf);
-        if (RegQueryValueExW(hKey, L"InstallFolder", nullptr, nullptr, (LPBYTE)buf, &sz) == ERROR_SUCCESS) {
-            std::wstring p = std::wstring(buf) + L"\\launcher.exe";
-            if (fileExists(p)) { RegCloseKey(hKey); return p; }
-        }
-        RegCloseKey(hKey);
-    }
-    return L"";
-}
-
 static bool downloadFile(const std::wstring& url, const std::wstring& dest) {
     HRESULT hr = URLDownloadToFileW(nullptr, url.c_str(), dest.c_str(), 0, nullptr);
     return SUCCEEDED(hr) && fileExists(dest);
@@ -95,22 +73,6 @@ static bool installSilent(const std::wstring& installer, const std::wstring& par
         CloseHandle(sei.hProcess);
     }
     return true;
-}
-
-static bool ensureRockstar() {
-    if (!findRockstar().empty()) return true;
-    wchar_t tmp[MAX_PATH];
-    GetTempPathW(MAX_PATH, tmp);
-    std::wstring installer = std::wstring(tmp) + L"RockstarLauncher_installer.exe";
-    if (!downloadFile(toWide(ROCKSTAR_DOWNLOAD_URL), installer)) return false;
-    // Rockstar installer supports /S or /silent
-    if (!installSilent(installer, L"/S")) {
-        // try interactive fallback (silent failed) -> run normal
-        ShellExecuteW(nullptr, L"open", installer.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        // wait a bit then check
-        Sleep(5000);
-    }
-    return !findRockstar().empty();
 }
 
 static bool ensureFiveM() {
@@ -156,10 +118,6 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (argc > 1 && argv) server = toNarrow(argv[1]);
     if (argv) LocalFree(argv);
 
-    // Dam bao Rockstar launcher co san (FiveM can no de chay GTA5)
-    ensureRockstar();
-
-    // Dam bao FiveM co san
     if (findFiveM().empty()) {
         ensureFiveM();
     }
