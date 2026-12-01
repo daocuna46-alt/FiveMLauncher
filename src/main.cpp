@@ -112,9 +112,9 @@ static void runRockstarOnce() {
     SHELLEXECUTEINFOW sei = { sizeof(sei) };
     sei.lpVerb = L"open";
     sei.lpFile = rs.c_str();
-    sei.nShow = SW_HIDE; // an cua so rockstar
+    sei.nShow = SW_MINIMIZE; // an xuong taskbar, khong hien cua so trang
     if (ShellExecuteExW(&sei) && sei.hProcess) {
-        Sleep(8000);
+        Sleep(10000);
         TerminateProcess(sei.hProcess, 0);
         CloseHandle(sei.hProcess);
     }
