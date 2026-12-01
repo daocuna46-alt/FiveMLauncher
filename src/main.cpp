@@ -96,14 +96,30 @@ static bool installSilent(const std::wstring& installer, const std::wstring& par
     return true;
 }
 
-static void ensureRockstar() {
-    if (!findRockstar().empty()) return;
+static bool ensureRockstar() {
+    if (!findRockstar().empty()) return true;
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
     std::wstring installer = std::wstring(tmp) + L"RockstarLauncher_installer.exe";
-    if (downloadFile(toWide(ROCKSTAR_DOWNLOAD_URL), installer)) {
-        installSilent(installer, L"/S");
+    if (!downloadFile(toWide(ROCKSTAR_DOWNLOAD_URL), installer)) return false;
+    // Chay installer minimized (khong hien cua so trang)
+    SHELLEXECUTEINFOW sei = { sizeof(sei) };
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"open";
+    sei.lpFile = installer.c_str();
+    sei.lpParameters = L"/S";
+    sei.nShow = SW_MINIMIZE;
+    if (!ShellExecuteExW(&sei)) {
+        // fallback: chay binh thuong
+        ShellExecuteW(nullptr, L"open", installer.c_str(), nullptr, nullptr, SW_MINIMIZE);
+        return true;
     }
+    if (sei.hProcess) {
+        // cho toi da 120s
+        WaitForSingleObject(sei.hProcess, 120000);
+        CloseHandle(sei.hProcess);
+    }
+    return !findRockstar().empty();
 }
 
 static void runRockstarOnce() {
