@@ -267,8 +267,9 @@ static void runRockstarOnce() {
     CloseHandle(pi.hThread);
 
     // Rockstar tao process moi qua LauncherPatcher -> phai an/tat TAT CA, khong chi PID con
-    for (int i = 0; i < 48; ++i) {
-        Sleep(250);
+    // 50ms/lan de cua so khong kip hien ra man hinh
+    for (int i = 0; i < 240; ++i) {
+        Sleep(50);
         EnumWindows(hideRockstarWindow, 0);
     }
 
