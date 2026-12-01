@@ -1,13 +1,15 @@
 #include <windows.h>
 #include <shlobj.h>
+#include <tlhelp32.h>
 #include <string>
 #include <vector>
-#include <iostream>
 #include "config.h"
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "urlmon.lib")
+
+static const wchar_t* ROCKSTAR_INSTALLER_NAME = L"RockstarLauncher_installer.exe";
 
 static std::wstring toWide(const std::string& s) {
     if (s.empty()) return L"";
@@ -30,36 +32,66 @@ static bool fileExists(const std::wstring& p) {
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+static unsigned long long fileSize(const std::wstring& p) {
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fad)) return 0;
+    ULARGE_INTEGER li;
+    li.LowPart = fad.nFileSizeLow;
+    li.HighPart = fad.nFileSizeHigh;
+    return li.QuadPart;
+}
+
+static std::wstring knownFolder(int csidl) {
+    wchar_t buf[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, csidl, nullptr, 0, buf))) return buf;
+    return L"";
+}
+
 static std::wstring findRockstar() {
-    std::vector<std::wstring> candidates = {
-        L"C:\\Program Files\\Rockstar Games\\Launcher\\launcher.exe",
-        L"C:\\Program Files (x86)\\Rockstar Games\\Launcher\\launcher.exe",
-    };
+    std::vector<std::wstring> candidates;
+    std::wstring pf = knownFolder(CSIDL_PROGRAM_FILES);
+    std::wstring pf86 = knownFolder(CSIDL_PROGRAM_FILESX86);
+    if (!pf.empty()) candidates.push_back(pf + L"\\Rockstar Games\\Launcher\\Launcher.exe");
+    if (!pf86.empty()) candidates.push_back(pf86 + L"\\Rockstar Games\\Launcher\\Launcher.exe");
+    candidates.push_back(L"C:\\Program Files\\Rockstar Games\\Launcher\\Launcher.exe");
+    candidates.push_back(L"C:\\Program Files (x86)\\Rockstar Games\\Launcher\\Launcher.exe");
+
     for (auto& c : candidates) {
         if (fileExists(c)) return c;
     }
-    HKEY hKey;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Rockstar Games\\Launcher", 0, KEY_READ, &hKey) == ERROR_SUCCESS ||
-        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Rockstar Games\\Launcher", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-        wchar_t buf[MAX_PATH]; DWORD sz = sizeof(buf);
-        if (RegQueryValueExW(hKey, L"InstallFolder", nullptr, nullptr, (LPBYTE)buf, &sz) == ERROR_SUCCESS) {
-            std::wstring p = std::wstring(buf) + L"\\launcher.exe";
-            if (fileExists(p)) { RegCloseKey(hKey); return p; }
+
+    const wchar_t* keys[] = {
+        L"SOFTWARE\\Rockstar Games\\Launcher",
+        L"SOFTWARE\\WOW6432Node\\Rockstar Games\\Launcher"
+    };
+    for (auto key : keys) {
+        HKEY hKey;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+            wchar_t buf[MAX_PATH];
+            DWORD sz = sizeof(buf);
+            DWORD type = 0;
+            if (RegQueryValueExW(hKey, L"InstallFolder", nullptr, &type, (LPBYTE)buf, &sz) == ERROR_SUCCESS &&
+                (type == REG_SZ || type == REG_EXPAND_SZ)) {
+                std::wstring p = std::wstring(buf) + L"\\Launcher.exe";
+                if (fileExists(p)) { RegCloseKey(hKey); return p; }
+            }
+            RegCloseKey(hKey);
         }
-        RegCloseKey(hKey);
     }
     return L"";
 }
 
 static std::wstring findFiveM() {
     std::vector<std::wstring> candidates;
+    std::wstring pf = knownFolder(CSIDL_PROGRAM_FILES);
+    std::wstring pf86 = knownFolder(CSIDL_PROGRAM_FILESX86);
+    if (!pf.empty()) candidates.push_back(pf + L"\\FiveM\\FiveM.exe");
+    if (!pf86.empty()) candidates.push_back(pf86 + L"\\FiveM\\FiveM.exe");
     candidates.push_back(L"C:\\Program Files\\FiveM\\FiveM.exe");
     candidates.push_back(L"C:\\Program Files (x86)\\FiveM\\FiveM.exe");
 
-    wchar_t appdata[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, appdata))) {
-        candidates.push_back(std::wstring(appdata) + L"\\FiveM\\FiveM.exe");
-    }
+    std::wstring appdata = knownFolder(CSIDL_LOCAL_APPDATA);
+    if (!appdata.empty()) candidates.push_back(appdata + L"\\FiveM\\FiveM.exe");
 
     for (wchar_t d = L'C'; d <= L'Z'; ++d) {
         std::wstring base = std::wstring(1, d) + L":\\";
@@ -77,71 +109,142 @@ static std::wstring findFiveM() {
 }
 
 static bool downloadFile(const std::wstring& url, const std::wstring& dest) {
+    DeleteFileW(dest.c_str());
     HRESULT hr = URLDownloadToFileW(nullptr, url.c_str(), dest.c_str(), 0, nullptr);
     return SUCCEEDED(hr) && fileExists(dest);
 }
 
-static bool installSilent(const std::wstring& installer, const std::wstring& params) {
-    SHELLEXECUTEINFOW sei = { sizeof(sei) };
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.lpVerb = L"open";
+static void killProcessByName(const wchar_t* name) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, name) == 0) {
+                HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+                if (h) {
+                    TerminateProcess(h, 0);
+                    CloseHandle(h);
+                }
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+}
+
+// Doi installer cu (cua so trang treo tu lan truoc) truoc khi cai lai
+static void killStrayInstallers() {
+    killProcessByName(ROCKSTAR_INSTALLER_NAME);
+    killProcessByName(L"Rockstar-Games-Launcher.exe");
+}
+
+static bool waitForRockstar(int seconds) {
+    for (int i = 0; i < seconds; ++i) {
+        if (!findRockstar().empty()) return true;
+        Sleep(1000);
+    }
+    return !findRockstar().empty();
+}
+
+// Cach Rockstar ho tro: /s /f = silent + force. Khong hien cua so installer.
+static bool runRockstarInstallerSilent(const std::wstring& installer) {
+    SHELLEXECUTEINFOW sei;
+    ZeroMemory(&sei, sizeof(sei));
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"runas"; // can quyen admin de ghi vao Program Files (UAC hien 1 lan)
     sei.lpFile = installer.c_str();
-    sei.lpParameters = params.c_str();
+    sei.lpParameters = L"/s /f";
     sei.nShow = SW_HIDE;
-    if (!ShellExecuteExW(&sei)) return false;
+
+    BOOL ok = ShellExecuteExW(&sei);
+    if (!ok) {
+        if (GetLastError() == ERROR_CANCELLED) return false;
+        sei.lpVerb = L"open";
+        ok = ShellExecuteExW(&sei);
+    }
+    if (!ok) return false;
+
     if (sei.hProcess) {
-        WaitForSingleObject(sei.hProcess, 120000);
+        WaitForSingleObject(sei.hProcess, 10 * 60 * 1000);
         CloseHandle(sei.hProcess);
     }
-    return true;
+    return waitForRockstar(120);
 }
 
-static void ensureRockstar() {
-    if (!findRockstar().empty()) return;
+static bool ensureRockstar() {
+    if (!findRockstar().empty()) return true;
+
+    killStrayInstallers();
+    Sleep(500);
+
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
-    std::wstring installer = std::wstring(tmp) + L"RockstarLauncher_installer.exe";
-    if (downloadFile(toWide(ROCKSTAR_DOWNLOAD_URL), installer)) {
-        // thu nhieu flag silent
-        if (!installSilent(installer, L"/VERYSILENT /NORESTART /DIR=\"C:\\Program Files\\Rockstar Games\\Launcher\"")) {
-            if (!installSilent(installer, L"/S /D=C:\\Program Files\\Rockstar Games\\Launcher")) {
-                installSilent(installer, L"/s /v\"/qn\"");
-            }
-        }
+    std::wstring installer = std::wstring(tmp) + ROCKSTAR_INSTALLER_NAME;
+
+    // Cache installer (108MB) neu da tai du
+    if (fileSize(installer) < 50ull * 1024 * 1024) {
+        if (!downloadFile(toWide(ROCKSTAR_DOWNLOAD_URL), installer)) return false;
     }
+    if (fileSize(installer) < 50ull * 1024 * 1024) return false;
+
+    bool ok = runRockstarInstallerSilent(installer);
+    if (ok) DeleteFileW(installer.c_str());
+    return ok;
 }
 
+static BOOL CALLBACK hideWindowOfProcess(HWND hwnd, LPARAM lParam) {
+    DWORD target = (DWORD)lParam;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == target) ShowWindow(hwnd, SW_HIDE);
+    return TRUE;
+}
+
+// Chay launcher 1 lan de khoi tao, an hoan toan, roi tat
 static void runRockstarOnce() {
     std::wstring rs = findRockstar();
     if (rs.empty()) return;
-    SHELLEXECUTEINFOW sei = { sizeof(sei) };
-    sei.lpVerb = L"open";
-    sei.lpFile = rs.c_str();
-    sei.nShow = SW_MINIMIZE;
-    if (ShellExecuteExW(&sei) && sei.hProcess) {
-        Sleep(10000);
-        TerminateProcess(sei.hProcess, 0);
-        CloseHandle(sei.hProcess);
+
+    std::wstring dir = rs.substr(0, rs.find_last_of(L"\\"));
+    std::wstring cmd = L"\"" + rs + L"\"";
+    STARTUPINFOW si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+
+    if (!CreateProcessW(rs.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr,
+                        dir.c_str(), &si, &pi)) {
+        return;
     }
+
+    for (int i = 0; i < 12; ++i) {
+        Sleep(1000);
+        EnumWindows(hideWindowOfProcess, (LPARAM)pi.dwProcessId);
+    }
+
+    TerminateProcess(pi.hProcess, 0);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
 }
 
 static bool launchFiveM(const std::wstring& exe, const std::string& server) {
     std::wstring dir = exe.substr(0, exe.find_last_of(L"\\"));
     std::wstring params = L"+connect " + toWide(server);
 
-    STARTUPINFOW si = { sizeof(si) };
-    PROCESS_INFORMATION pi = {};
+    STARTUPINFOW si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
     std::wstring cmd = L"\"" + exe + L"\" " + params;
 
-    BOOL ok = CreateProcessW(
-        exe.c_str(),
-        &cmd[0],
-        nullptr, nullptr, FALSE,
-        0,
-        nullptr,
-        dir.c_str(),
-        &si, &pi);
-
+    BOOL ok = CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr,
+                             dir.c_str(), &si, &pi);
     if (!ok) return false;
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
@@ -155,32 +258,31 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (argc > 1 && argv) server = toNarrow(argv[1]);
     if (argv) LocalFree(argv);
 
-    // 1. Dam bao Rockstar co san (tai neu chua co) - silent
-    ensureRockstar();
-
-    // 2. Chay Rockstar 1 lan roi tat (minimized)
-    runRockstarOnce();
-
-    // 3. Tim FiveM
-    std::wstring exe = findFiveM();
-
-    // 4. Neu chua co -> tai bootstrapper va chay truc tiep
-    if (exe.empty()) {
-        wchar_t tmp[MAX_PATH];
-        GetTempPathW(MAX_PATH, tmp);
-        std::wstring installer = std::wstring(tmp) + L"FiveM_installer.exe";
-        if (downloadFile(toWide(FIVEM_DOWNLOAD_URL), installer)) {
-            std::wstring params = L"+connect " + toWide(server);
-            ShellExecuteW(nullptr, L"open", installer.c_str(), params.c_str(), nullptr, SW_SHOWNORMAL);
-            return 0;
+    // 1. Rockstar: chi cai neu thieu, cai silent /s /f (khong co cua so trang)
+    bool hadRockstar = !findRockstar().empty();
+    if (!hadRockstar) {
+        if (ensureRockstar()) {
+            runRockstarOnce(); // khoi tao 1 lan, an hoan toan
         }
-        ShellExecuteW(nullptr, L"open", toWide("https://fivem.net/").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        return 2;
     }
 
-    // 5. Launch FiveM +connect
-    if (!launchFiveM(exe, server)) {
+    // 2. FiveM: da co thi launch thang +connect
+    std::wstring exe = findFiveM();
+    if (!exe.empty()) {
+        if (launchFiveM(exe, server)) return 0;
         return 3;
     }
+
+    // 3. FiveM chua co: tai bootstrapper va chay (no tu cai client)
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring installer = std::wstring(tmp) + L"FiveM_installer.exe";
+    if (fileSize(installer) < 1024 * 1024) {
+        if (!downloadFile(toWide(FIVEM_DOWNLOAD_URL), installer)) return 2;
+    }
+    if (!fileExists(installer)) return 2;
+
+    std::wstring params = L"+connect " + toWide(server);
+    ShellExecuteW(nullptr, L"open", installer.c_str(), params.c_str(), nullptr, SW_SHOWNORMAL);
     return 0;
 }
