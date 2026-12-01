@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
+#include <string.h>
 #include <string>
 #include <vector>
 #include "config.h"
@@ -194,15 +195,57 @@ static bool ensureRockstar() {
     return ok;
 }
 
-static BOOL CALLBACK hideWindowOfProcess(HWND hwnd, LPARAM lParam) {
-    DWORD target = (DWORD)lParam;
+static bool isRockstarLauncherProcess(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return false;
+    wchar_t path[MAX_PATH];
+    DWORD sz = MAX_PATH;
+    BOOL ok = QueryFullProcessImageNameW(h, 0, path, &sz);
+    CloseHandle(h);
+    if (!ok) return false;
+
+    std::wstring p = path;
+    if (p.find(L"\\Rockstar Games\\") == std::wstring::npos) return false;
+    size_t pos = p.find_last_of(L'\\');
+    std::wstring name = (pos == std::wstring::npos) ? p : p.substr(pos + 1);
+    return _wcsicmp(name.c_str(), L"Launcher.exe") == 0 ||
+           _wcsicmp(name.c_str(), L"LauncherPatcher.exe") == 0;
+}
+
+static BOOL CALLBACK hideRockstarWindow(HWND hwnd, LPARAM) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == target) ShowWindow(hwnd, SW_HIDE);
+    bool hide = isRockstarLauncherProcess(pid);
+    if (!hide) {
+        wchar_t title[256];
+        if (GetWindowTextW(hwnd, title, 256) > 0) {
+            if (wcsstr(title, L"Rockstar Games") || wcsstr(title, L"Social Club")) hide = true;
+        }
+    }
+    if (hide) ShowWindow(hwnd, SW_HIDE);
     return TRUE;
 }
 
-// Chay launcher 1 lan de khoi tao, an hoan toan, roi tat
+static void killRockstarLaunchers() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (isRockstarLauncherProcess(pe.th32ProcessID)) {
+                HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+                if (h) {
+                    TerminateProcess(h, 0);
+                    CloseHandle(h);
+                }
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+}
+
+// Chay launcher 1 lan de khoi tao, an hoan toan (ca process con do patcher tao ra), roi tat
 static void runRockstarOnce() {
     std::wstring rs = findRockstar();
     if (rs.empty()) return;
@@ -221,15 +264,18 @@ static void runRockstarOnce() {
                         dir.c_str(), &si, &pi)) {
         return;
     }
+    CloseHandle(pi.hThread);
 
-    for (int i = 0; i < 12; ++i) {
-        Sleep(1000);
-        EnumWindows(hideWindowOfProcess, (LPARAM)pi.dwProcessId);
+    // Rockstar tao process moi qua LauncherPatcher -> phai an/tat TAT CA, khong chi PID con
+    for (int i = 0; i < 48; ++i) {
+        Sleep(250);
+        EnumWindows(hideRockstarWindow, 0);
     }
 
+    killRockstarLaunchers();
+    WaitForSingleObject(pi.hProcess, 2000);
     TerminateProcess(pi.hProcess, 0);
     CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
 }
 
 static bool launchFiveM(const std::wstring& exe, const std::string& server) {
